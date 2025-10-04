@@ -1,0 +1,316 @@
+<!doctype html>
+
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>2.5D Shooter (Converted from Pygame)</title>
+  <style>
+    html,body{height:100%;margin:0;background:#111;color:#fff;display:flex;align-items:center;justify-content:center}
+    .wrap{width:100%;max-width:420px;margin:0 auto}
+    canvas{display:block;width:100%;height:auto;border-radius:8px;background:#141414}
+    /* avoid selection / touch highlight */
+    body,canvas{ -webkit-user-select:none; -webkit-touch-callout:none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <canvas id="game" width="720" height="1280"></canvas>
+  </div><script>
+// Converted from provided Pygame code to JS + canvas
+// Save this file as game.html and open in a browser (mobile supported)
+
+const CANVAS_WIDTH = 720;
+const CANVAS_HEIGHT = 1280;
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+// Colors
+const BG_COLOR = '#141414';
+const PLAYER_COLOR = '#00ff00';
+const ENEMY_COLOR = '#ff0000';
+const PLAYER_BULLET_COLOR = '#ffff00';
+const ENEMY_BULLET_COLOR = '#ff6464';
+const TEXT_COLOR = '#ffffff';
+const BUTTON_COLOR = '#4646c8';
+const BUTTON_ACTIVE_COLOR = '#9696ff';
+const HEALTH_COLOR = '#00ff00';
+const HEALTH_BG_COLOR = '#640000';
+
+// Gameplay constants
+const PLAYER_BULLET_SPEED = 10;
+const ENEMY_BULLET_SPEED = 6;
+const ENEMY_BASE_SPEED = 2;
+const PLAYER_SPEED = 12;
+const MAX_LEVEL = 10;
+
+let level = 1;
+let lives = 3;
+const max_lives = 3;
+let game_active = true;
+let victory = false;
+
+// Player as rect
+let player = { x: CANVAS_WIDTH/2 - 25, y: CANVAS_HEIGHT - 100, w: 50, h: 90 };
+let player_bullets = [];
+let enemy_bullets = [];
+let enemies = [];
+
+// Buttons (in canvas coords)
+const btn_width = 140;
+const btn_height = 100;
+const btn_y_offset = 60;
+const left_button = { x:30, y: CANVAS_HEIGHT - btn_height - btn_y_offset, w: btn_width, h: btn_height };
+const right_button = { x:200, y: CANVAS_HEIGHT - btn_height - btn_y_offset, w: btn_width, h: btn_height };
+const shoot_button = { x: CANVAS_WIDTH - 190, y: CANVAS_HEIGHT - btn_height - btn_y_offset, w: btn_width, h: btn_height };
+
+let move_left = false;
+let move_right = false;
+
+// Helper functions
+function rectCollide(a,b){
+  return !(a.x + a.w < b.x || a.x > b.x + b.w || a.y + a.h < b.y || a.y > b.y + b.h);
+}
+
+function spawn_enemies(level){
+  const count = Math.min(3 + level * 2, 15);
+  const arr = [];
+  for(let i=0;i<count;i++){
+    const x = Math.floor(Math.random() * (CANVAS_WIDTH - 150)) + 50;
+    const y = Math.floor(Math.random() * (300)) + 100;
+    arr.push({ x:x, y:y, w:50, h:90 });
+  }
+  return arr;
+}
+
+function drawSpaceship(color,x,y){
+  // Draw simple triangle-like ship similar to polygon in Pygame
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(x + 25, y);
+  ctx.lineTo(x, y + 50);
+  ctx.lineTo(x + 50, y + 50);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+
+// Translate client coordinates (mouse/touch) to canvas coordinate system
+function clientToCanvas(clientX, clientY){
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / rect.width;
+  const scaleY = canvas.height / rect.height;
+  return { x: (clientX - rect.left) * scaleX, y: (clientY - rect.top) * scaleY };
+}
+
+// Touch management so multiple touches can be handled properly
+const activeTouches = new Map(); // id -> action: 'left'|'right'|'shoot'
+
+function processPointerDown(x,y, id){
+  if (x >= left_button.x && x <= left_button.x + left_button.w && y >= left_button.y && y <= left_button.y + left_button.h){
+    activeTouches.set(id,'left'); move_left = true; return;
+  }
+  if (x >= right_button.x && x <= right_button.x + right_button.w && y >= right_button.y && y <= right_button.y + right_button.h){
+    activeTouches.set(id,'right'); move_right = true; return;
+  }
+  if (x >= shoot_button.x && x <= shoot_button.x + shoot_button.w && y >= shoot_button.y && y <= shoot_button.y + shoot_button.h){
+    activeTouches.set(id,'shoot'); // fire a bullet
+    player_bullets.push({ x: player.x + player.w/2 - 5, y: player.y - 10, w:10, h:20 });
+    return;
+  }
+  // clicked outside — if game over or victory and not active, restart
+  if (!game_active){ restartGame(); }
+}
+
+function processPointerUp(id){
+  const action = activeTouches.get(id);
+  if (!action) return;
+  if (action === 'left') move_left = false;
+  if (action === 'right') move_right = false;
+  // shoot button is momentary; nothing to clear
+  activeTouches.delete(id);
+}
+
+// Mouse events (single pointer)
+let mouseDown = false;
+canvas.addEventListener('mousedown', (e)=>{
+  mouseDown = true;
+  const p = clientToCanvas(e.clientX, e.clientY);
+  processPointerDown(p.x,p.y,'mouse');
+});
+canvas.addEventListener('mouseup', (e)=>{
+  mouseDown = false;
+  processPointerUp('mouse');
+});
+canvas.addEventListener('mouseleave', (e)=>{
+  // treat as up
+  mouseDown = false;
+  processPointerUp('mouse');
+});
+
+canvas.addEventListener('touchstart', (e)=>{
+  e.preventDefault();
+  for(const t of Array.from(e.changedTouches)){
+    const p = clientToCanvas(t.clientX, t.clientY);
+    processPointerDown(p.x,p.y, t.identifier);
+  }
+}, {passive:false});
+
+canvas.addEventListener('touchend', (e)=>{
+  e.preventDefault();
+  for(const t of Array.from(e.changedTouches)){
+    processPointerUp(t.identifier);
+  }
+}, {passive:false});
+
+canvas.addEventListener('touchcancel', (e)=>{
+  e.preventDefault();
+  for(const t of Array.from(e.changedTouches)){
+    processPointerUp(t.identifier);
+  }
+}, {passive:false});
+
+// Also support pointermove for dragging across buttons (optional)
+canvas.addEventListener('touchmove', (e)=>{
+  // optional: track sliding between buttons, but keep simple: do nothing
+}, {passive:true});
+
+// Keyboard support (for desktop testing)
+window.addEventListener('keydown',(e)=>{
+  if (e.key === 'ArrowLeft' || e.key === 'a') move_left = true;
+  if (e.key === 'ArrowRight' || e.key === 'd') move_right = true;
+  if (e.key === ' ' || e.key === 'ArrowUp') player_bullets.push({ x: player.x + player.w/2 - 5, y: player.y - 10, w:10, h:20 });
+});
+window.addEventListener('keyup',(e)=>{
+  if (e.key === 'ArrowLeft' || e.key === 'a') move_left = false;
+  if (e.key === 'ArrowRight' || e.key === 'd') move_right = false;
+});
+
+// Game functions
+function restartGame(){
+  player.x = CANVAS_WIDTH/2 - 25;
+  player.y = CANVAS_HEIGHT - 100;
+  lives = max_lives;
+  level = 1;
+  victory = false;
+  player_bullets = [];
+  enemy_bullets = [];
+  enemies = spawn_enemies(level);
+  game_active = true;
+}
+
+// Initialize
+enemies = spawn_enemies(level);
+
+// Main loop using requestAnimationFrame
+let last = performance.now();
+function loop(now){
+  const dt = now - last; // ms (not used heavily because movement uses constant speeds)
+  last = now;
+
+  // update
+  if (game_active){
+    if (move_left) player.x -= PLAYER_SPEED;
+    if (move_right) player.x += PLAYER_SPEED;
+    player.x = clamp(player.x, 0, CANVAS_WIDTH - player.w);
+    player.y = Math.min(player.y, CANVAS_HEIGHT - 220);
+
+    // bullets
+    for (let b of player_bullets){ b.y -= PLAYER_BULLET_SPEED; }
+    player_bullets = player_bullets.filter(b => b.y + b.h > 0);
+
+    for (let eb of enemy_bullets){ eb.y += ENEMY_BULLET_SPEED; }
+    enemy_bullets = enemy_bullets.filter(eb => eb.y < CANVAS_HEIGHT);
+
+    // enemies movement + chance to shoot
+    for (let enemy of enemies){
+      const speed = ENEMY_BASE_SPEED + (level - 1) * 0.5;
+      if (enemy.x + enemy.w/2 < player.x + player.w/2) enemy.x += speed;
+      else enemy.x -= speed;
+
+      if (Math.random() < 0.01){
+        enemy_bullets.push({ x: enemy.x + enemy.w/2 - 5, y: enemy.y + enemy.h, w:10, h:20 });
+      }
+    }
+
+    // collisions: player bullets vs enemies
+    for (let i = player_bullets.length - 1; i >= 0; i--){
+      const b = player_bullets[i];
+      let hit = false;
+      for (let j = enemies.length - 1; j >= 0; j--){
+        if (rectCollide(b, enemies[j])){ enemies.splice(j,1); player_bullets.splice(i,1); hit = true; break; }
+      }
+      if (hit) continue;
+    }
+
+    // enemy bullets vs player
+    for (let i = enemy_bullets.length - 1; i >= 0; i--){
+      const eb = enemy_bullets[i];
+      if (rectCollide(eb, player)){
+        enemy_bullets.splice(i,1);
+        lives -= 1;
+        if (lives <= 0){ game_active = false; }
+      }
+    }
+
+    if (enemies.length === 0){
+      level += 1;
+      if (level > MAX_LEVEL){ victory = true; game_active = false; }
+      else { enemies = spawn_enemies(level); }
+    }
+  }
+
+  // draw
+  ctx.fillStyle = BG_COLOR; ctx.fillRect(0,0,CANVAS_WIDTH,CANVAS_HEIGHT);
+
+  if (game_active){
+    drawSpaceship(PLAYER_COLOR, player.x, player.y);
+    for (let enemy of enemies) drawSpaceship(ENEMY_COLOR, enemy.x, enemy.y);
+
+    for (let b of player_bullets){
+      ctx.fillStyle = PLAYER_BULLET_COLOR; ctx.fillRect(b.x, b.y, b.w, b.h);
+    }
+    for (let eb of enemy_bullets){
+      ctx.fillStyle = ENEMY_BULLET_COLOR; ctx.fillRect(eb.x, eb.y, eb.w, eb.h);
+    }
+
+    // Draw health bar
+    const bar_width = 100; const bar_height = 15;
+    const bar_x = player.x + player.w/2 - bar_width/2;
+    const bar_y = player.y - 30;
+    ctx.fillStyle = HEALTH_BG_COLOR; ctx.fillRect(bar_x, bar_y, bar_width, bar_height);
+    const health_width = Math.floor((lives / max_lives) * bar_width);
+    ctx.fillStyle = HEALTH_COLOR; ctx.fillRect(bar_x, bar_y, health_width, bar_height);
+
+    // Level text
+    ctx.fillStyle = TEXT_COLOR; ctx.font = '32px Arial'; ctx.textAlign = 'left'; ctx.fillText('Level: ' + level, 20, 40);
+
+    // Buttons
+    ctx.fillStyle = (move_left ? BUTTON_ACTIVE_COLOR : BUTTON_COLOR); ctx.fillRect(left_button.x, left_button.y, left_button.w, left_button.h);
+    ctx.fillStyle = (move_right ? BUTTON_ACTIVE_COLOR : BUTTON_COLOR); ctx.fillRect(right_button.x, right_button.y, right_button.w, right_button.h);
+    ctx.fillStyle = BUTTON_COLOR; ctx.fillRect(shoot_button.x, shoot_button.y, shoot_button.w, shoot_button.h);
+
+    ctx.fillStyle = TEXT_COLOR; ctx.font = '28px Arial'; ctx.textAlign = 'center';
+    ctx.fillText('LEFT', left_button.x + left_button.w/2, left_button.y + left_button.h/2 + 10);
+    ctx.fillText('RIGHT', right_button.x + right_button.w/2, right_button.y + right_button.h/2 + 10);
+    ctx.fillText('SHOOT', shoot_button.x + shoot_button.w/2, shoot_button.y + shoot_button.h/2 + 10);
+
+  } else {
+    // not active: show win/lose
+    ctx.fillStyle = TEXT_COLOR; ctx.font = '48px Arial'; ctx.textAlign = 'center';
+    if (victory){
+      ctx.fillStyle = '#00ff00'; ctx.fillText('YOU WIN! GAME COMPLETE!', CANVAS_WIDTH/2, CANVAS_HEIGHT/2 - 30);
+    } else {
+      ctx.fillStyle = '#ff0000'; ctx.fillText('GAME OVER', CANVAS_WIDTH/2, CANVAS_HEIGHT/2 - 30);
+    }
+    ctx.fillStyle = TEXT_COLOR; ctx.font = '28px Arial'; ctx.fillText('Tap to Restart', CANVAS_WIDTH/2, CANVAS_HEIGHT/2 + 30);
+  }
+
+  requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(loop);
+
+</script></body>
+</html>
